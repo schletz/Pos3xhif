@@ -61,10 +61,90 @@ public class ProductCategory
     public int Id { get; set; }
     public string Name { get; set; }
     public string? NameEn { get; set; }
-    // Liste aller Produkte, die diese Produktkategorie verwenden.
-    public List<Product> Products = new();
+    // All products that use this product category.
+    public List<Product> Products { get; } = new();
 }
 ----
+
+_Products_ muss ein Property sein (`{ get; }`).
+Ein Feld (`public List<Product> Products = new();`) ignoriert EF Core, die Navigation fehlt dann im Modell.
+
+=== Die Analogie zur 1:n Beziehung in der Datenbank
+
+In der Datenbank gibt es keine Spalte _Products_.
+Die Beziehung steht nur in der Tabelle _Product_: Die Spalte _ProductCategoryId_ ist ein Fremdschlüssel auf _ProductCategory_.
+Die Liste _Products_ ist die Gegenrichtung dieses Fremdschlüssels.
+Sie enthält alle Produkte, deren _ProductCategoryId_ auf die Kategorie zeigt.
+
+Wichtig: EF Core lädt die Navigation *nicht automatisch*.
+Liest du eine Kategorie mit `+_db.ProductCategories.First(...)+`, sendet EF Core nur `SELECT * FROM ProductCategory`.
+Die Tabelle _Product_ wird nicht gelesen, die Liste _Products_ bleibt leer.
+Erst mit `Include(p => p.Products)` liest EF Core auch die Produkte.
+In SQL ist das ein JOIN, man nennt es _eager loading_ (die Daten werden sofort mitgeladen).
+
+image::{root_dir}/collection_navigation.svg[]
+
+EF Core verwendet einen _LEFT JOIN_.
+So findet die Abfrage auch eine Kategorie ohne Produkte, ihre Liste ist dann leer.
+
+=== Collection Navigations im Unittest prüfen
+
+Wir wollen prüfen, ob _Products_ die richtigen Produkte enthält.
+Dafür sind drei Schritte nötig.
+
+[source,csharp]
+----
+[Fact]
+public void ProductsHasCorrectCountTest()
+{
+    var productCategory1 = new ProductCategory("Lebensmittel");
+    var productCategory2 = new ProductCategory("Haushalt");
+    var product1 = new Product(1234, "Cola", productCategory1);
+    var product2 = new Product(1235, "Chips", productCategory1);
+    var product3 = new Product(1236, "Spülmittel", productCategory2);
+    _db.AddRange(productCategory1, productCategory2, product1, product2, product3);
+    _db.SaveChanges();
+
+    // (1) Forget all objects in memory, the next query must use the database.
+    _db.ChangeTracker.Clear();
+
+    // (2) Read the categories again from the database.
+    // (3) Include() also reads the table Product (JOIN).
+    var productCategory1FromDb = _db.ProductCategories
+        .Include(p => p.Products)
+        .First(p => p.Name == "Lebensmittel");
+    var productCategory2FromDb = _db.ProductCategories
+        .Include(p => p.Products)
+        .First(p => p.Name == "Haushalt");
+
+    Assert.Equal(2, productCategory1FromDb.Products.Count);
+    Assert.Single(productCategory2FromDb.Products);  // exactly 1 element
+}
+----
+
+[cols="2,5"]
+|===
+|Schritt |Warum?
+
+|(1) `ChangeTracker.Clear()`
+|EF Core merkt sich jedes Objekt im _ChangeTracker_.
+Liefert eine Abfrage eine Zeile mit einem bekannten Primärschlüssel, bekommst du das *alte Objekt aus dem Speicher* zurück.
+Der Test prüft dann den Speicher und nicht die Datenbank.
+Er wäre auch ohne _Include_ grün.
+Fügst du später ein Produkt hinzu und vergisst _SaveChanges()_, zählt der Test trotzdem das neue Produkt mit.
+
+|(2) Neu lesen
+|Das Objekt _productCategory1_ hat schon 2 Produkte in der Liste.
+EF Core trägt sie beim Hinzufügen (`AddRange`) ein, noch vor _SaveChanges()_.
+`productCategory1.Products.Count` ist also immer 2, egal was in der Datenbank steht.
+
+|(3) `Include()`
+|Ohne _Include_ liest EF Core nur die Tabelle _ProductCategory_.
+_Products_ wäre leer, der Test schlägt fehl.
+|===
+
+Im Programm (Abfragen in einem Service, einem Controller, ...) brauchst du _ChangeTracker.Clear()_ nicht.
+Dort brauchst du aber sehr wohl _Include()_, wenn du auf die Liste zugreifen willst.
 
 == Festlegen der Tabellennamen
 
